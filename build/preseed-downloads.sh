@@ -14,14 +14,16 @@
 #   2. ONIE's own packages whose committed upstream fallback is now broken:
 #      popt (rpm5.org 429), util-linux (kernel.org path moved), lvm2
 #      (fedorahosted retired), efibootmgr/efivar (release URL template 404s),
-#      dosfstools (host gone), dmidecode/parted/grub (ftp/host unreachable).
+#      dosfstools (host gone), dmidecode/parted/grub (ftp/host unreachable),
+#      mtd-utils (gitweb snapshot gone).
 #
 # Every file is checked against the sha1 ONIE commits under upstream/, so a
 # wrong, truncated, or HTML-error-page "download" is rejected.
 #
-# One package (mtd-utils) is a cgit git snapshot with no surviving byte-identical
-# copy; it is rebuilt deterministically from its pinned commit and its sha1 is
-# repinned -- see seed_mtdutils below.
+# The tarball name must match ONIE's own *_TARBALL exactly: that name is what
+# selects the .sha1 to verify against, and ONIE has renamed several of these
+# over time (dosfstools, lvm2, mtd-utils). A name ONIE no longer uses fails
+# with "no sha1 reference" even when the bytes are correct.
 #
 # Usage:
 #   ONIE_DIR=~/onie-build/onie bash build/preseed-downloads.sh
@@ -82,28 +84,14 @@ fi
 COMPONENTS+=(
 "popt-1.16.tar.gz https://sources.buildroot.net/popt/popt-1.16.tar.gz"
 "util-linux-2.37.2.tar.xz https://mirrors.edge.kernel.org/pub/linux/utils/util-linux/v2.37/util-linux-2.37.2.tar.xz https://mirrors.kernel.org/pub/linux/utils/util-linux/v2.37/util-linux-2.37.2.tar.xz"
-"lvm2-2_02_105.tar.xz https://web.archive.org/web/2id_/http://mirror.opencompute.org/onie/lvm2-2_02_105.tar.xz"
+"LVM2.2.02.105.tgz https://sourceware.org/pub/lvm2/releases/LVM2.2.02.105.tgz https://mirrors.kernel.org/sourceware/lvm2/releases/LVM2.2.02.105.tgz"
 "efibootmgr-16.tar.bz2 https://github.com/rhboot/efibootmgr/releases/download/16/efibootmgr-16.tar.bz2"
 "efivar-37.tar.bz2 https://github.com/rhboot/efivar/releases/download/37/efivar-37.tar.bz2"
-"dosfstools-3.0.26.tar.xz https://web.archive.org/web/2id_/http://mirror.opencompute.org/onie/dosfstools-3.0.26.tar.xz"
+"dosfstools_3.0.26.orig.tar.xz https://snapshot.debian.org/archive/debian/20140307T220401Z/pool/main/d/dosfstools/dosfstools_3.0.26.orig.tar.xz https://web.archive.org/web/2id_/http://mirror.opencompute.org/onie/dosfstools-3.0.26.tar.xz"
 "dmidecode-3.1.tar.xz https://web.archive.org/web/2id_/http://download.savannah.gnu.org/releases/dmidecode/dmidecode-3.1.tar.xz"
 "parted-3.1.tar.xz https://mirrors.kernel.org/gnu/parted/parted-3.1.tar.xz https://ftp.gnu.org/gnu/parted/parted-3.1.tar.xz"
 "grub-2.04.tar.xz https://mirrors.kernel.org/gnu/grub/grub-2.04.tar.xz https://ftp.gnu.org/gnu/grub/grub-2.04.tar.xz"
-)
-
-# mtd-utils is fetched by ONIE as a cgit git snapshot. The OCP mirror held a
-# frozen copy; live cgit regenerates non-deterministically and no byte-identical
-# copy survives, so ONIE's pinned sha1 can't be reproduced from any live source.
-# The pinned commit is still reachable on GitHub though, and because we fetch by
-# commit hash (content-addressed) and repack deterministically, the result is
-# reproducible on every machine. We rebuild the tarball and repin ONIE's sha1 to
-# match -- the build only needs the correct source tree under mtd-utils-e4c8885/.
-MTDUTILS_COMMIT=e4c8885bddac201ba0ef88560d6444f39e1ff870
-MTDUTILS_TARBALL="$MTDUTILS_COMMIT.tar.gz"
-MTDUTILS_TOPDIR=mtd-utils-e4c8885
-MTDUTILS_SRC_URLS=(
-"https://codeload.github.com/lgirdk/mtd-utils/tar.gz/$MTDUTILS_COMMIT"
-"http://git.infradead.org/mtd-utils.git/snapshot/$MTDUTILS_COMMIT.tar.gz"
+"e4c8885bddac201ba0ef88560d6444f39e1ff870.tar.gz http://github.com/sigma-star/mtd-utils/archive/e4c8885bddac201ba0ef88560d6444f39e1ff870.tar.gz https://codeload.github.com/lgirdk/mtd-utils/tar.gz/e4c8885bddac201ba0ef88560d6444f39e1ff870"
 )
 
 verify_sha1() {
@@ -115,46 +103,6 @@ verify_sha1() {
     local actual
     actual="$(sha1sum "$file" | awk '{print $1}')"
     [ "$expected" = "$actual" ]
-}
-
-# Rebuild the mtd-utils snapshot from its pinned commit and repin ONIE's sha1.
-seed_mtdutils() {
-    local dest="$DOWNLOADDIR/$MTDUTILS_TARBALL"
-    if [ -f "$dest" ] && verify_sha1 "$dest" "$MTDUTILS_TARBALL"; then
-        echo "== $MTDUTILS_TARBALL: already staged and verified, skipping"
-        skipped=$((skipped + 1)); return 0
-    fi
-    local work; work="$(mktemp -d)"
-    local got=no
-    for url in "${MTDUTILS_SRC_URLS[@]}"; do
-        echo "== $MTDUTILS_TARBALL: rebuilding from commit tree $url"
-        if ! wget --no-verbose --tries=2 --timeout=20 -O "$work/src.tar.gz" "$url"; then
-            echo "   download failed, trying next"; continue
-        fi
-        if ! tar -xzf "$work/src.tar.gz" -C "$work" 2>/dev/null; then
-            echo "   not a valid tarball (rate-limit page?), trying next"; rm -f "$work/src.tar.gz"; continue
-        fi
-        local top; top="$(cd "$work" && ls -d mtd-utils-* 2>/dev/null | head -1)"
-        if [ -z "$top" ] || [ ! -f "$work/$top/Makefile" ]; then
-            echo "   unexpected archive layout, trying next"; rm -rf "$work/mtd-utils-"* "$work/src.tar.gz"; continue
-        fi
-        rm -rf "$work/$MTDUTILS_TOPDIR"; mv "$work/$top" "$work/$MTDUTILS_TOPDIR"
-        # Deterministic repack so the sha1 is reproducible across machines/runs.
-        ( cd "$work" && tar --sort=name --mtime='@0' --owner=0 --group=0 \
-            --numeric-owner -cf - "$MTDUTILS_TOPDIR" | gzip -n > "$work/out.tar.gz" )
-        local sha; sha="$(sha1sum "$work/out.tar.gz" | awk '{print $1}')"
-        printf '%s  %s\n' "$sha" "$MTDUTILS_TARBALL" > "$UPSTREAMDIR/$MTDUTILS_TARBALL.sha1"
-        mv -f "$work/out.tar.gz" "$dest"
-        echo "   OK -> $dest (sha1 repinned to $sha)"
-        got=yes; break
-    done
-    rm -rf "$work"
-    if [ "$got" = yes ]; then
-        ok=$((ok + 1))
-    else
-        echo "   !! FAILED to rebuild $MTDUTILS_TARBALL"
-        failed=$((failed + 1)); failed_names+=("$MTDUTILS_TARBALL")
-    fi
 }
 
 ok=0 skipped=0 failed=0
@@ -200,9 +148,6 @@ for entry in "${COMPONENTS[@]}"; do
         failed_names+=("$name")
     fi
 done
-
-# mtd-utils: rebuilt from its pinned commit (no surviving frozen copy).
-seed_mtdutils
 
 echo
 echo "=== preseed summary: $ok fetched, $skipped already present, $failed failed ==="
